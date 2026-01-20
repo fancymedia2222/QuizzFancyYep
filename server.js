@@ -1,8 +1,15 @@
+import "dotenv/config";
 import http from "http";
 import next from "next";
 import { Server } from "socket.io";
 import { customAlphabet } from "nanoid";
+import { safeDbOp } from "./lib/mongodb.js";
 
+
+safeDbOp(async (db) => {
+  await db.collection("ping").insertOne({ at: new Date(), ok: true });
+  console.log("[mongo] inserted ping");
+});
 // =====================
 // Realtime Quiz Server
 // =====================
@@ -11,7 +18,8 @@ const port = parseInt(process.env.PORT || "3000", 10);
 
 const nanoid = customAlphabet("ABCDEFGHJKLMNPQRSTUVWXYZ23456789", 6);
 const QUESTION_DURATION_MS = 15000;
-
+const REVEAL_DURATION_MS = 5000;
+console.log("MONGODB_URI?", !!process.env.MONGODB_URI);
 const app = next({ dev, port });
 const handle = app.getRequestHandler();
 
@@ -19,9 +27,30 @@ const handle = app.getRequestHandler();
 // rooms[code] = {
 //   adminSocketId, questions, players: Map(socketId => player),
 //   state: { phase, qIndex, qStartAt, durationMs },
-//   timers: { questionTimeout }
+//   timers: { questionTimeout, revealTimeout }
 // }
 const rooms = Object.create(null);
+
+// ---------------------
+// MongoDB persistence (optional)
+// Enable by setting env MONGODB_URI
+// ---------------------
+function sessionDoc(code) {
+  return { code };
+}
+
+async function dbEvent(code, type, payload = {}) {
+  await safeDbOp((db) =>
+    db.collection("quiz_sessions").updateOne(
+      sessionDoc(code),
+      {
+        $setOnInsert: { code, createdAt: new Date() },
+        $push: { events: { type, payload, at: new Date() } },
+      },
+      { upsert: true }
+    )
+  );
+}
 
 function computePoints({ durationMs, startAt, answeredAt, isDouble }) {
   const elapsed = Math.max(0, answeredAt - startAt);
@@ -55,10 +84,28 @@ function sanitizeQuestionForPlayer(q) {
 
 function startQuestion(io, code, room) {
   clearTimeout(room.timers.questionTimeout);
+  clearTimeout(room.timers.revealTimeout);
 
   room.state.phase = "question";
   room.state.qStartAt = Date.now();
   room.state.durationMs = QUESTION_DURATION_MS;
+
+  safeDbOp((db) =>
+    db.collection("quiz_sessions").updateOne(
+      sessionDoc(code),
+      {
+        $set: {
+          status: "question",
+          qIndex: room.state.qIndex,
+          qStartAt: new Date(room.state.qStartAt),
+          durationMs: room.state.durationMs,
+          updatedAt: new Date(),
+        },
+      },
+      { upsert: true }
+    )
+  );
+  dbEvent(code, "question_started", { qIndex: room.state.qIndex });
 
   for (const p of room.players.values()) {
     p.answeredThisQ = false;
@@ -81,9 +128,17 @@ function startQuestion(io, code, room) {
   room.timers.questionTimeout = setTimeout(() => {
     revealAnswer(io, code, room);
   }, room.state.durationMs);
+
+  dbEvent(code, "question_start", {
+    qIndex: room.state.qIndex,
+    total: room.questions.length,
+    startAt: room.state.qStartAt,
+    durationMs: room.state.durationMs,
+  });
 }
 
 function revealAnswer(io, code, room) {
+  clearTimeout(room.timers.revealTimeout);
   room.state.phase = "reveal";
   const q = room.questions[room.state.qIndex];
   const correctIndex = q.correctIndex;
@@ -109,13 +164,50 @@ function revealAnswer(io, code, room) {
     correctList,
     wrongList,
     leaderboard: playersArr,
+    autoNextInMs: REVEAL_DURATION_MS,
   });
 
+  safeDbOp((db) =>
+    db.collection("quiz_sessions").updateOne(
+      sessionDoc(code),
+      {
+        $set: {
+          status: "reveal",
+          qIndex: room.state.qIndex,
+          lastReveal: {
+            qIndex: room.state.qIndex,
+            correctIndex,
+            correctCount: correctList.length,
+            wrongCount: wrongList.length,
+            at: new Date(),
+          },
+          updatedAt: new Date(),
+        },
+      },
+      { upsert: true }
+    )
+  );
+  dbEvent(code, "reveal", { qIndex: room.state.qIndex, correctIndex, correctCount: correctList.length, wrongCount: wrongList.length });
+
   io.to(code).emit("room:update", getRoomSnapshot(room));
+
+  // Auto next after showing reveal board for a few seconds
+  room.timers.revealTimeout = setTimeout(() => {
+    if (!rooms[code]) return; // room might have been closed
+    if (room.state.phase !== "reveal") return;
+
+    if (room.state.qIndex < room.questions.length - 1) {
+      room.state.qIndex += 1;
+      startQuestion(io, code, room);
+    } else {
+      endQuiz(io, code, room);
+    }
+  }, REVEAL_DURATION_MS);
 }
 
 function endQuiz(io, code, room) {
   clearTimeout(room.timers.questionTimeout);
+  clearTimeout(room.timers.revealTimeout);
   room.state.phase = "final";
 
   const leaderboard = [...room.players.values()]
@@ -124,6 +216,15 @@ function endQuiz(io, code, room) {
 
   io.to(code).emit("quiz:final", { leaderboard });
   io.to(code).emit("room:update", getRoomSnapshot(room));
+
+  safeDbOp((db) =>
+    db.collection("quiz_sessions").updateOne(
+      sessionDoc(code),
+      { $set: { status: "final", leaderboard, updatedAt: new Date() } },
+      { upsert: true }
+    )
+  );
+  dbEvent(code, "final", { leaderboard });
 }
 
 await app.prepare();
@@ -144,10 +245,23 @@ io.on("connection", (socket) => {
       questions: [],
       players: new Map(),
       state: { phase: "lobby", qIndex: -1, qStartAt: null, durationMs: QUESTION_DURATION_MS },
-      timers: { questionTimeout: null },
+      timers: { questionTimeout: null, revealTimeout: null },
     };
     socket.join(code);
     socket.emit("room:created", { code });
+
+    // persist
+    safeDbOp((db) =>
+      db.collection("quiz_sessions").updateOne(
+        sessionDoc(code),
+        {
+          $setOnInsert: { code, createdAt: new Date() },
+          $set: { status: "lobby", updatedAt: new Date() },
+        },
+        { upsert: true }
+      )
+    );
+    dbEvent(code, "room_created", { adminSocketId: socket.id });
   });
 
   // ADMIN: set questions
@@ -155,6 +269,16 @@ io.on("connection", (socket) => {
     const room = rooms[code];
     if (!room || room.adminSocketId !== socket.id) return;
     room.questions = questions || [];
+
+    safeDbOp((db) =>
+      db.collection("quiz_sessions").updateOne(
+        sessionDoc(code),
+        { $set: { questions: room.questions, updatedAt: new Date() } },
+        { upsert: true }
+      )
+    );
+    dbEvent(code, "set_questions", { count: room.questions.length });
+
     socket.to(code).emit("room:update", getRoomSnapshot(room));
     socket.emit("room:update", getRoomSnapshot(room));
   });
@@ -175,6 +299,18 @@ io.on("connection", (socket) => {
       lastCorrect: null,
       lastAnswer: null,
     });
+
+    safeDbOp((db) =>
+      db.collection("quiz_sessions").updateOne(
+        sessionDoc(code),
+        {
+          $set: { updatedAt: new Date() },
+          $addToSet: { players: { name: String(name).trim() } },
+        },
+        { upsert: true }
+      )
+    );
+    dbEvent(code, "player_joined", { name: String(name).trim() });
 
     io.to(code).emit("room:update", getRoomSnapshot(room));
     socket.emit("player:joined", { code, name: String(name).trim(), snapshot: getRoomSnapshot(room) });
@@ -260,6 +396,15 @@ io.on("connection", (socket) => {
       });
       player.score += pts;
     }
+
+    // persist per-answer event (best-effort)
+    dbEvent(code, "answer", {
+      name: player.name,
+      qIndex: room.state.qIndex,
+      answerIndex: Number(answerIndex),
+      correct,
+      answeredAt,
+    });
 
     io.to(code).emit("room:update", getRoomSnapshot(room));
   });

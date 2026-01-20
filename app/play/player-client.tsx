@@ -15,14 +15,14 @@ type Question = {
   answers: { text: string }[];
 };
 
-export default function PlayerPage() {
+export default function PlayerClient() {
   const params = useSearchParams();
   const name = params.get("name") || "";
   const code = (params.get("code") || "").toUpperCase();
 
-  const [phase, setPhase] = useState<
-    "connecting" | "lobby" | "question" | "reveal" | "final" | "error"
-  >("connecting");
+  const [phase, setPhase] = useState<"connecting" | "lobby" | "question" | "reveal" | "final" | "error">(
+    "connecting"
+  );
   const [error, setError] = useState<string>("");
 
   const [question, setQuestion] = useState<Question | null>(null);
@@ -125,28 +125,20 @@ export default function PlayerPage() {
   return (
     <div className="mx-auto max-w-5xl px-4 py-10">
       {phase === "lobby" && (
-        <motion.div
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="glass rounded-3xl p-8"
-        >
+        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="glass rounded-3xl p-8">
           <div className="badge badge-primary badge-lg">WAITING ROOM</div>
           <h1 className="text-3xl md:text-4xl font-extrabold mt-2">
             Xin chào <span className="text-primary">{name}</span>
           </h1>
           <p className="opacity-80 mt-2">
-            Bạn đã vào room <span className="font-bold">{code}</span>. Chờ admin
-            bắt đầu nhé!
+            Bạn đã vào room <span className="font-bold">{code}</span>. Chờ admin bắt đầu nhé!
           </p>
 
           <div className="mt-6 glass rounded-2xl p-5">
             <div className="font-bold">Bảng điểm hiện tại</div>
             <div className="mt-3 space-y-2">
               {(snapshot?.players || []).slice(0, 8).map((p: any, i: number) => (
-                <div
-                  key={i}
-                  className="flex items-center justify-between bg-base-100/10 rounded-xl px-3 py-2"
-                >
+                <div key={i} className="flex items-center justify-between bg-base-100/10 rounded-xl px-3 py-2">
                   <div className="font-semibold">{p.name}</div>
                   <div className="badge badge-primary">{p.score}</div>
                 </div>
@@ -157,27 +149,18 @@ export default function PlayerPage() {
       )}
 
       {phase === "question" && question && (
-        <motion.div
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="glass rounded-3xl p-6 md:p-8"
-        >
+        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="glass rounded-3xl p-6 md:p-8">
           <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
             <div>
               <div className="flex items-center gap-2">
                 <div className="badge badge-outline">
                   Q{qIndex + 1}/{total}
                 </div>
-                {isDouble && (
-                  <div className="badge badge-warning">DOUBLE</div>
-                )}
+                {isDouble && <div className="badge badge-warning">DOUBLE</div>}
               </div>
-              <h2 className="text-2xl md:text-3xl font-extrabold mt-2">
-                {question.text}
-              </h2>
+              <h2 className="text-2xl md:text-3xl font-extrabold mt-2">{question.text}</h2>
               <div className="opacity-70 mt-1">
-                Điểm hiện tại (ước tính):{" "}
-                <span className="font-bold">{pointsHint}</span>
+                Điểm hiện tại (ước tính): <span className="font-bold">{pointsHint}</span>
               </div>
             </div>
 
@@ -186,7 +169,7 @@ export default function PlayerPage() {
             </div>
           </div>
 
-          {question.imageUrl && (
+          {question.imageUrl ? (
             <div className="mt-5">
               <img
                 src={question.imageUrl}
@@ -194,7 +177,7 @@ export default function PlayerPage() {
                 className="w-full max-h-[360px] object-cover rounded-2xl shadow-xl"
               />
             </div>
-          )}
+          ) : null}
 
           <div className="mt-6 grid sm:grid-cols-2 gap-3">
             {question.answers.map((a, idx) => (
@@ -205,10 +188,7 @@ export default function PlayerPage() {
                 }`}
                 onClick={() => {
                   setLocked(true);
-                  getSocket().emit("player:answer", {
-                    code,
-                    answerIndex: idx,
-                  });
+                  getSocket().emit("player:answer", { code, answerIndex: idx });
                 }}
               >
                 <span className="badge badge-neutral mr-3">{idx + 1}</span>
@@ -217,9 +197,7 @@ export default function PlayerPage() {
             ))}
           </div>
 
-          <div className="mt-4 opacity-70 text-sm">
-            * Mỗi câu chỉ ghi nhận câu trả lời đầu tiên.
-          </div>
+          <div className="mt-4 opacity-70 text-sm">* Mỗi câu chỉ ghi nhận câu trả lời đầu tiên.</div>
         </motion.div>
       )}
 
@@ -239,36 +217,27 @@ export default function PlayerPage() {
             </div>
 
             <div className="mt-4">
-              <RevealBoard
-                correctIndex={reveal.correctIndex}
-                correctList={reveal.correctList}
-                wrongList={reveal.wrongList}
-              />
+              <RevealBoard correctIndex={reveal.correctIndex} correctList={reveal.correctList} wrongList={reveal.wrongList} />
             </div>
 
             <div className="mt-6 glass rounded-2xl p-5">
               <div className="font-bold">Top hiện tại</div>
               <div className="mt-3 space-y-2">
-                {(reveal.leaderboard || [])
-                  .slice(0, 10)
-                  .map((p: any, i: number) => (
-                    <div
-                      key={i}
-                      className="flex items-center justify-between bg-base-100/10 rounded-xl px-3 py-2"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="badge badge-outline">{i + 1}</div>
-                        <div className="font-semibold">{p.name}</div>
-                      </div>
-                      <div className="badge badge-primary">{p.score}</div>
+                {(reveal.leaderboard || []).slice(0, 10).map((p: any, i: number) => (
+                  <div key={i} className="flex items-center justify-between bg-base-100/10 rounded-xl px-3 py-2">
+                    <div className="flex items-center gap-3">
+                      <div className="badge badge-outline">{i + 1}</div>
+                      <div className="font-semibold">{p.name}</div>
                     </div>
-                  ))}
+                    <div className="badge badge-primary">{p.score}</div>
+                  </div>
+                ))}
               </div>
             </div>
           </div>
 
           <div className="alert alert-info">
-            <span>Chờ admin bấm Next để sang câu tiếp theo…</span>
+            <span>Tự động sang câu tiếp theo…</span>
           </div>
         </div>
       )}

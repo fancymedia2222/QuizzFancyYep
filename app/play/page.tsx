@@ -1,7 +1,6 @@
 import { Suspense } from "react";
 import PlayerClient from "./player-client";
 
-// Server wrapper so Next can prerender /play and defer useSearchParams() to client.
 export default function PlayPage() {
   return (
     <Suspense
@@ -15,6 +14,6 @@ export default function PlayPage() {
       }
     >
       <PlayerClient />
-    </Suspense> 
+    </Suspense>
   );
 }
